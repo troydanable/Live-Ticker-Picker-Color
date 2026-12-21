@@ -49,11 +49,12 @@ $script:MinColorHex = '#B81D24'
 $script:MaxColorHex = '#1D4ED8'
 $script:Range2ColorHex = '#EC4899'
 $script:AppName    = 'Live Ticker Picker Color'
-$script:AppVersion = '1.7.6'
+$script:AppVersion = '1.7.7'
 $script:DefaultUpdateUrl = 'https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/main/version.json'
 $script:UpdateUrl  = $script:DefaultUpdateUrl
 $script:FadedOverlay = $false
 $script:IconStyle = 'Cacti'
+$script:InverseTextColor = $false
 
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 
@@ -524,6 +525,36 @@ function Get-IconT {
     return [Math]::Max(0.0, [Math]::Min(1.0, $t))
 }
 
+function Get-RelativeLuminance([System.Drawing.Color]$c) {
+    $lin = @()
+    foreach ($v in @($c.R, $c.G, $c.B)) {
+        $x = [double]$v / 255.0
+        if ($x -le 0.04045) { $lin += $x / 12.92 } else { $lin += [Math]::Pow(($x + 0.055) / 1.055, 2.4) }
+    }
+    return 0.2126 * $lin[0] + 0.7152 * $lin[1] + 0.0722 * $lin[2]
+}
+
+# v1.7.7 inverse (complementary) colour (255-R, 255-G, 255-B); if |lum(inv) - lum(bg)| < 0.25 (near mid-grey),
+# push brighter when the background is dark/mid, or darker when it is very bright.
+function Get-InverseColor([System.Drawing.Color]$bg) {
+    $r = 255 - $bg.R; $g = 255 - $bg.G; $b = 255 - $bg.B
+    $inv = [System.Drawing.Color]::FromArgb(255, $r, $g, $b)
+    $lb = Get-RelativeLuminance $bg
+    if ([Math]::Abs((Get-RelativeLuminance $inv) - $lb) -ge 0.25) { return $inv }
+    $brighten = $lb -lt 0.6
+    for ($step = 1; $step -le 20; $step++) {
+        $f = $step / 20.0
+        if ($brighten) {
+            $nr = [int][Math]::Round($r + (255 - $r) * $f); $ng = [int][Math]::Round($g + (255 - $g) * $f); $nb = [int][Math]::Round($b + (255 - $b) * $f)
+        } else {
+            $nr = [int][Math]::Round($r * (1 - $f)); $ng = [int][Math]::Round($g * (1 - $f)); $nb = [int][Math]::Round($b * (1 - $f))
+        }
+        $cand = [System.Drawing.Color]::FromArgb(255, $nr, $ng, $nb)
+        if ([Math]::Abs((Get-RelativeLuminance $cand) - $lb) -ge 0.25) { return $cand }
+    }
+    if ($brighten) { return [System.Drawing.Color]::White } else { return [System.Drawing.Color]::Black }
+}
+
 function ConvertTo-IconStyle([string]$s) {
     if ($s) {
         foreach ($v in 'Cacti', 'Sunset Cactus', 'Face') { if ($s.Trim() -eq $v) { return $v } }
@@ -714,6 +745,8 @@ function New-TrayBitmap([System.Drawing.Color]$c, [bool]$grey, [double]$t, [stri
     $b.Dispose(); $pen.Dispose()
     $lum = 0.299 * $fill.R + 0.587 * $fill.G + 0.114 * $fill.B
     if ($lum -gt 125) { $ink = [System.Drawing.Color]::FromArgb(255, 28, 22, 26) } else { $ink = [System.Drawing.Color]::FromArgb(255, 245, 245, 245) }
+    # v1.7.7: Inverse text color -> tray icon decal uses the inverse of the icon's price-coloured fill
+    if ($script:InverseTextColor -and -not $grey) { $ink = Get-InverseColor $fill }
     $ib = New-Object System.Drawing.SolidBrush($ink)
     switch (ConvertTo-IconStyle $style) {
         'Face' { Draw-FaceDecal $gfx $ink $fill $t }
@@ -753,7 +786,7 @@ function Update-Tooltip {
 }
 
 function Save-State {
-    [pscustomobject]@{ Enabled = $script:Enabled; Ticker = $script:Ticker; MinPrice = $script:MinPrice; MaxPrice = $script:MaxPrice; Range2Enabled = $script:Range2Enabled; Range2Min = $script:Range2Min; Range2Max = $script:Range2Max; MinColorHex = $script:MinColorHex; MaxColorHex = $script:MaxColorHex; Range2ColorHex = $script:Range2ColorHex; UpdateUrl = $script:UpdateUrl; FadedOverlay = [bool]$script:FadedOverlay; IconStyle = $script:IconStyle } | ConvertTo-Json | Set-Content -Path $script:StateFile -Encoding UTF8
+    [pscustomobject]@{ Enabled = $script:Enabled; Ticker = $script:Ticker; MinPrice = $script:MinPrice; MaxPrice = $script:MaxPrice; Range2Enabled = $script:Range2Enabled; Range2Min = $script:Range2Min; Range2Max = $script:Range2Max; MinColorHex = $script:MinColorHex; MaxColorHex = $script:MaxColorHex; Range2ColorHex = $script:Range2ColorHex; UpdateUrl = $script:UpdateUrl; FadedOverlay = [bool]$script:FadedOverlay; IconStyle = $script:IconStyle; InverseTextColor = [bool]$script:InverseTextColor } | ConvertTo-Json | Set-Content -Path $script:StateFile -Encoding UTF8
 }
 
 function Update-SettingsMenu {
@@ -964,7 +997,7 @@ function Show-SettingsDialog {
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.TopMost = $true
-    $form.ClientSize = New-Object System.Drawing.Size(426, 468)
+    $form.ClientSize = New-Object System.Drawing.Size(426, 496)
     $form.ShowInTaskbar = $true
 
     $lblT = New-Object System.Windows.Forms.Label
@@ -1064,29 +1097,43 @@ function Show-SettingsDialog {
         }
     })
 
+    $chkInv = New-Object System.Windows.Forms.CheckBox
+    $chkInv.Name = 'chkInverseText'
+    $chkInv.Text = 'Inverse text color'
+    $chkInv.AutoSize = $true
+    $chkInv.Location = New-Object System.Drawing.Point(14, 238)
+    $chkInv.Checked = [bool]$script:InverseTextColor
+    $form.Controls.Add($chkInv)
+    $hintInv = New-Object System.Windows.Forms.Label
+    $hintInv.Text = 'Tray icon decal uses the opposite of the price colour'
+    $hintInv.AutoSize = $true
+    $hintInv.ForeColor = [System.Drawing.Color]::DimGray
+    $hintInv.Location = New-Object System.Drawing.Point(170, 240)
+    $form.Controls.Add($hintInv)
+
     $chkFade = New-Object System.Windows.Forms.CheckBox
     $chkFade.Name = 'chkFaded'
     $chkFade.Text = 'Faded image overlay'
     $chkFade.AutoSize = $true
-    $chkFade.Location = New-Object System.Drawing.Point(14, 238)
+    $chkFade.Location = New-Object System.Drawing.Point(14, 266)
     $chkFade.Checked = [bool]$script:FadedOverlay
     $form.Controls.Add($chkFade)
     $hintFade = New-Object System.Windows.Forms.Label
     $hintFade.Text = 'Tint over original wallpaper instead of solid fill'
     $hintFade.AutoSize = $true
     $hintFade.ForeColor = [System.Drawing.Color]::DimGray
-    $hintFade.Location = New-Object System.Drawing.Point(170, 240)
+    $hintFade.Location = New-Object System.Drawing.Point(170, 268)
     $form.Controls.Add($hintFade)
 
     $lblIcon = New-Object System.Windows.Forms.Label
     $lblIcon.Text = 'Icon Style'
     $lblIcon.AutoSize = $true
-    $lblIcon.Location = New-Object System.Drawing.Point(14, 270)
+    $lblIcon.Location = New-Object System.Drawing.Point(14, 298)
     $form.Controls.Add($lblIcon)
     $cmbIcon = New-Object System.Windows.Forms.ComboBox
     $cmbIcon.Name = 'cmbIconStyle'
     $cmbIcon.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
-    $cmbIcon.Location = New-Object System.Drawing.Point(150, 266)
+    $cmbIcon.Location = New-Object System.Drawing.Point(150, 294)
     $cmbIcon.Size = New-Object System.Drawing.Size(150, 24)
     [void]$cmbIcon.Items.Add('Cacti')
     [void]$cmbIcon.Items.Add('Sunset Cactus')
@@ -1097,7 +1144,7 @@ function Show-SettingsDialog {
     $hintIcon.Text = 'tray icon decal'
     $hintIcon.AutoSize = $true
     $hintIcon.ForeColor = [System.Drawing.Color]::DimGray
-    $hintIcon.Location = New-Object System.Drawing.Point(306, 270)
+    $hintIcon.Location = New-Object System.Drawing.Point(306, 298)
     $form.Controls.Add($hintIcon)
 
     $err = New-Object System.Windows.Forms.Label
@@ -1107,11 +1154,11 @@ function Show-SettingsDialog {
     $lblUpd = New-Object System.Windows.Forms.Label
     $lblUpd.Text = 'Update URL'
     $lblUpd.AutoSize = $true
-    $lblUpd.Location = New-Object System.Drawing.Point(14, 320)
+    $lblUpd.Location = New-Object System.Drawing.Point(14, 348)
     $form.Controls.Add($lblUpd)
     $boxUpd = New-Object System.Windows.Forms.TextBox
     $boxUpd.Name = 'txtUpdateUrl'
-    $boxUpd.Location = New-Object System.Drawing.Point(150, 316)
+    $boxUpd.Location = New-Object System.Drawing.Point(150, 344)
     $boxUpd.Size = New-Object System.Drawing.Size(242, 24)
     $boxUpd.Text = [string]$script:UpdateUrl
     $form.Controls.Add($boxUpd)
@@ -1119,19 +1166,19 @@ function Show-SettingsDialog {
     $hintUpd.Text = 'version.json or .ps1 link (https)'
     $hintUpd.AutoSize = $true
     $hintUpd.ForeColor = [System.Drawing.Color]::DimGray
-    $hintUpd.Location = New-Object System.Drawing.Point(150, 342)
+    $hintUpd.Location = New-Object System.Drawing.Point(150, 370)
     $form.Controls.Add($hintUpd)
 
     $btnUpd = New-Object System.Windows.Forms.Button
     $btnUpd.Text = 'Check for Updates'
-    $btnUpd.Location = New-Object System.Drawing.Point(14, 364)
+    $btnUpd.Location = New-Object System.Drawing.Point(14, 392)
     $btnUpd.Size = New-Object System.Drawing.Size(130, 28)
     $form.Controls.Add($btnUpd)
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = 'v' + $script:AppVersion
     $lblVer.AutoSize = $true
     $lblVer.ForeColor = [System.Drawing.Color]::DimGray
-    $lblVer.Location = New-Object System.Drawing.Point(150, 371)
+    $lblVer.Location = New-Object System.Drawing.Point(150, 399)
     $form.Controls.Add($lblVer)
     $btnUpd.Add_Click({
         $f = $this.FindForm()
@@ -1141,19 +1188,19 @@ function Show-SettingsDialog {
         Invoke-UpdateCheck $f
     })
 
-    $err.Location = New-Object System.Drawing.Point(14, 400)
+    $err.Location = New-Object System.Drawing.Point(14, 428)
     $form.Controls.Add($err)
 
     $ok = New-Object System.Windows.Forms.Button
     $ok.Text = 'Save'
-    $ok.Location = New-Object System.Drawing.Point(246, 426)
+    $ok.Location = New-Object System.Drawing.Point(246, 454)
     $ok.Size = New-Object System.Drawing.Size(75, 28)
     $form.Controls.Add($ok)
 
     $cancel = New-Object System.Windows.Forms.Button
     $cancel.Text = 'Cancel'
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $cancel.Location = New-Object System.Drawing.Point(331, 426)
+    $cancel.Location = New-Object System.Drawing.Point(331, 454)
     $cancel.Size = New-Object System.Drawing.Size(75, 28)
     $form.Controls.Add($cancel)
 
@@ -1192,6 +1239,7 @@ function Show-SettingsDialog {
     $inMax2 = $form.Controls['txtMax2'].Text
     $inUpd = $form.Controls['txtUpdateUrl'].Text.Trim()
     $inFade = [bool]$form.Controls['chkFaded'].Checked
+    $inInv = [bool]$form.Controls['chkInverseText'].Checked
     $inIcon = ConvertTo-IconStyle ([string]$form.Controls['cmbIconStyle'].SelectedItem)
     $inMinColor = Get-Hex $form.Controls['swMin'].BackColor
     $inMaxColor = Get-Hex $form.Controls['swMax'].BackColor
@@ -1225,6 +1273,7 @@ function Show-SettingsDialog {
             if (-not $inUpd) { $inUpd = $script:DefaultUpdateUrl }
             $script:UpdateUrl = $inUpd
             $script:FadedOverlay = $inFade
+            $script:InverseTextColor = $inInv
             $script:IconStyle = $inIcon
             if ($oldTicker -ne $tk) { $script:LastPrice = $null; $script:PrevPollPrice = $null }
             Save-State
@@ -1326,6 +1375,7 @@ try {
         if (-not $script:UpdateUrl) { $script:UpdateUrl = $script:DefaultUpdateUrl }
         if ($s.PSObject.Properties.Name -contains 'FadedOverlay' -and $null -ne $s.FadedOverlay) { $script:FadedOverlay = [bool]$s.FadedOverlay } else { $script:FadedOverlay = $false }
         if ($s.PSObject.Properties.Name -contains 'IconStyle' -and $s.IconStyle) { $script:IconStyle = ConvertTo-IconStyle ([string]$s.IconStyle) } else { $script:IconStyle = 'Cacti' }
+        if ($s.PSObject.Properties.Name -contains 'InverseTextColor' -and $null -ne $s.InverseTextColor) { $script:InverseTextColor = [bool]$s.InverseTextColor } else { $script:InverseTextColor = $false }
     }
 } catch {}
 
