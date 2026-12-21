@@ -1,8 +1,8 @@
 {
   "android": {
-    "versionCode": 16,
-    "versionName": "1.7.7",
-    "apkUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/3c692f1e400c3950b66553f38d2b5d313875f1e1/LiveTickerPickerColor.apk"
+    "versionCode": 17,
+    "versionName": "1.7.8",
+    "apkUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/9261dc9f59bd2a02bd292abd40696cbe4165665c/LiveTickerPickerColor.apk"
   },
   "windows": {
     "version": "1.7.7",
