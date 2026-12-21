@@ -49,7 +49,7 @@ $script:MinColorHex = '#B81D24'
 $script:MaxColorHex = '#1D4ED8'
 $script:Range2ColorHex = '#EC4899'
 $script:AppName    = 'Live Ticker Picker Color'
-$script:AppVersion = '1.7.2'
+$script:AppVersion = '1.7.6'
 $script:DefaultUpdateUrl = 'https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/main/version.json'
 $script:UpdateUrl  = $script:DefaultUpdateUrl
 $script:FadedOverlay = $false
@@ -631,8 +631,9 @@ function Draw-SunsetCactusDecal([System.Drawing.Graphics]$g, [System.Drawing.Col
     $clip = New-Object System.Drawing.Drawing2D.GraphicsPath
     $clip.AddEllipse(3.0, 3.0, 26.0, 26.0)
     $g.SetClip($clip)
-    $cx = 19.6
-    $cy = 16.2 - 4.2 * $t
+    # v1.7.6: sun nudged slightly further to the upper-right, away from the cactus silhouette
+    $cx = 21.2
+    $cy = 15.4 - 4.2 * $t
     # soft glow
     $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
     $gp.AddEllipse([single]($cx - 9.0), [single]($cy - 9.0), 18.0, 18.0)
