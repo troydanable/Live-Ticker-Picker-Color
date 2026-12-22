@@ -1,11 +1,11 @@
 {
   "android": {
-    "versionCode": 18,
-    "versionName": "1.7.9",
-    "apkUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/887ae2db774c8b7e50b5a517c03eb40979d3f511/LiveTickerPickerColor.apk"
+    "versionCode": 19,
+    "versionName": "1.8.0",
+    "apkUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/9f36a5b7164d3f4ca4cb08f85ef5b894cc6ccfb7/LiveTickerPickerColor.apk"
   },
   "windows": {
-    "version": "1.7.7",
-    "scriptUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/3c692f1e400c3950b66553f38d2b5d313875f1e1/BenWallpaperTray.ps1"
+    "version": "1.8.0",
+    "scriptUrl": "https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/9f36a5b7164d3f4ca4cb08f85ef5b894cc6ccfb7/BenWallpaperTray.ps1"
   }
 }
