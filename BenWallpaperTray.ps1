@@ -49,12 +49,14 @@ $script:MinColorHex = '#B81D24'
 $script:MaxColorHex = '#1D4ED8'
 $script:Range2ColorHex = '#EC4899'
 $script:AppName    = 'Live Ticker Picker Color'
-$script:AppVersion = '1.7.7'
+$script:AppVersion = '1.8.0'
 $script:DefaultUpdateUrl = 'https://raw.githubusercontent.com/troydanable/Live-Ticker-Picker-Color/main/version.json'
 $script:UpdateUrl  = $script:DefaultUpdateUrl
 $script:FadedOverlay = $false
 $script:IconStyle = 'Cacti'
 $script:InverseTextColor = $false
+$script:MarketHoursOnly = $true   # v1.8.0: pause 5-min polls while the picked market is closed
+$script:MarketPaused = $false
 
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 
@@ -777,16 +779,74 @@ function Get-DirectionText {
     return 'unchanged vs prev poll'
 }
 
+# ---------- v1.8.0 market hours ----------
+function Get-MarketZoneTime([string]$iana, [string]$winId, [datetime]$utc) {
+    # IANA id works on PowerShell 7 / .NET 6+; Windows PowerShell 5.1 falls back to the equivalent Windows zone id.
+    $tz = $null
+    try { $tz = [System.TimeZoneInfo]::FindSystemTimeZoneById($iana) } catch { $tz = $null }
+    if ($null -eq $tz) { $tz = [System.TimeZoneInfo]::FindSystemTimeZoneById($winId) }
+    return [System.TimeZoneInfo]::ConvertTimeFromUtc($utc, $tz)
+}
+
+function Test-MarketWindow([string]$iana, [string]$winId, [int]$openMin, [int]$closeMin, [datetime]$utc) {
+    $t = Get-MarketZoneTime $iana $winId $utc
+    if ($t.DayOfWeek -eq [DayOfWeek]::Saturday -or $t.DayOfWeek -eq [DayOfWeek]::Sunday) { return $false }
+    $m = $t.Hour * 60 + $t.Minute
+    return ($m -ge $openMin -and $m -lt $closeMin)
+}
+
+function Test-MarketOpen([string]$ticker, [datetime]$utc) {
+    # Mon-Fri windows in the exchange's own time zone. Crypto (-USD, -AUD, -BTC, ...) and FX (=X) are 24/7;
+    # unknown suffixes are treated as always open. Public holidays are not modelled.
+    $t = ConvertTo-Ticker $ticker
+    if ($t.EndsWith('=X')) { return $true }
+    $dash = $t.LastIndexOf('-')
+    if ($dash -gt 0 -and ($t.Length - $dash - 1) -ge 2) { return $true }   # crypto pair (BRK-B share classes have 1 letter)
+    $dot = $t.LastIndexOf('.')
+    $suffix = ''
+    if ($dot -ge 0) { $suffix = $t.Substring($dot + 1) }
+    switch ($suffix) {
+        'AX' { return (Test-MarketWindow 'Australia/Sydney' 'AUS Eastern Standard Time' 595 975 $utc) }
+        ''   { return (Test-MarketWindow 'America/New_York' 'Eastern Standard Time' 565 965 $utc) }
+        'US' { return (Test-MarketWindow 'America/New_York' 'Eastern Standard Time' 565 965 $utc) }
+        'NZ' { return (Test-MarketWindow 'Pacific/Auckland' 'New Zealand Standard Time' 595 1010 $utc) }
+        'L'  { return (Test-MarketWindow 'Europe/London' 'GMT Standard Time' 475 995 $utc) }
+        'TO' { return (Test-MarketWindow 'America/Toronto' 'Eastern Standard Time' 565 965 $utc) }
+        'V'  { return (Test-MarketWindow 'America/Toronto' 'Eastern Standard Time' 565 965 $utc) }
+        'HK' { return (Test-MarketWindow 'Asia/Hong_Kong' 'China Standard Time' 565 965 $utc) }
+        'T'  { return (Test-MarketWindow 'Asia/Tokyo' 'Tokyo Standard Time' 535 930 $utc) }
+        default { return $true }
+    }
+}
+
+function Test-MarketPausedNow {
+    if (-not $script:MarketHoursOnly) { return $false }
+    try { return (-not (Test-MarketOpen $script:Ticker ([datetime]::UtcNow))) } catch { return $false }
+}
+
+function Invoke-ScheduledPoll {
+    # 5-minute timer tick only: skip the network fetch and wallpaper redraw while the market is closed.
+    if (Test-MarketPausedNow) {
+        if (-not $script:MarketPaused) { Write-Log "$($script:Ticker) market closed - paused (5-min polls skipped until it reopens)" }
+        $script:MarketPaused = $true
+        Update-Tooltip
+        return
+    }
+    if ($script:MarketPaused) { Write-Log "$($script:Ticker) market open - 5-min polls resumed" }
+    Invoke-Poll '5-min poll'
+}
+
 function Update-Tooltip {
     if ($script:Enabled) { $state = 'On' } else { $state = 'Off' }
     if ($null -eq $script:LastPrice) { $t = "$($script:Ticker): no price yet ($state)" }
     else { $t = '{4} ${0:0.00} {1} | {2} ({3})' -f $script:LastPrice, $script:LastHex, (Get-DirectionText), $state, $script:Ticker }
+    if ($script:MarketPaused -and $script:MarketHoursOnly) { $t = 'Market closed ' + [char]0x2014 + ' paused | ' + $t }
     if ($t.Length -gt 63) { $t = $t.Substring(0, 63) }
     $script:Notify.Text = $t
 }
 
 function Save-State {
-    [pscustomobject]@{ Enabled = $script:Enabled; Ticker = $script:Ticker; MinPrice = $script:MinPrice; MaxPrice = $script:MaxPrice; Range2Enabled = $script:Range2Enabled; Range2Min = $script:Range2Min; Range2Max = $script:Range2Max; MinColorHex = $script:MinColorHex; MaxColorHex = $script:MaxColorHex; Range2ColorHex = $script:Range2ColorHex; UpdateUrl = $script:UpdateUrl; FadedOverlay = [bool]$script:FadedOverlay; IconStyle = $script:IconStyle; InverseTextColor = [bool]$script:InverseTextColor } | ConvertTo-Json | Set-Content -Path $script:StateFile -Encoding UTF8
+    [pscustomobject]@{ Enabled = $script:Enabled; Ticker = $script:Ticker; MinPrice = $script:MinPrice; MaxPrice = $script:MaxPrice; Range2Enabled = $script:Range2Enabled; Range2Min = $script:Range2Min; Range2Max = $script:Range2Max; MinColorHex = $script:MinColorHex; MaxColorHex = $script:MaxColorHex; Range2ColorHex = $script:Range2ColorHex; UpdateUrl = $script:UpdateUrl; FadedOverlay = [bool]$script:FadedOverlay; IconStyle = $script:IconStyle; InverseTextColor = [bool]$script:InverseTextColor; MarketHoursOnly = [bool]$script:MarketHoursOnly } | ConvertTo-Json | Set-Content -Path $script:StateFile -Encoding UTF8
 }
 
 function Update-SettingsMenu {
@@ -997,7 +1057,7 @@ function Show-SettingsDialog {
     $form.MaximizeBox = $false
     $form.MinimizeBox = $false
     $form.TopMost = $true
-    $form.ClientSize = New-Object System.Drawing.Size(426, 496)
+    $form.ClientSize = New-Object System.Drawing.Size(426, 524)
     $form.ShowInTaskbar = $true
 
     $lblT = New-Object System.Windows.Forms.Label
@@ -1125,6 +1185,21 @@ function Show-SettingsDialog {
     $hintFade.Location = New-Object System.Drawing.Point(170, 268)
     $form.Controls.Add($hintFade)
 
+    # v1.8.0 Market hours only (default ON)
+    $chkMkt = New-Object System.Windows.Forms.CheckBox
+    $chkMkt.Name = 'chkMarketHours'
+    $chkMkt.Text = 'Market hours only'
+    $chkMkt.AutoSize = $true
+    $chkMkt.Location = New-Object System.Drawing.Point(14, 322)
+    $chkMkt.Checked = [bool]$script:MarketHoursOnly
+    $form.Controls.Add($chkMkt)
+    $hintMkt = New-Object System.Windows.Forms.Label
+    $hintMkt.Text = 'Pause 5-min updates while the market is closed'
+    $hintMkt.AutoSize = $true
+    $hintMkt.ForeColor = [System.Drawing.Color]::DimGray
+    $hintMkt.Location = New-Object System.Drawing.Point(170, 324)
+    $form.Controls.Add($hintMkt)
+
     $lblIcon = New-Object System.Windows.Forms.Label
     $lblIcon.Text = 'Icon Style'
     $lblIcon.AutoSize = $true
@@ -1154,11 +1229,11 @@ function Show-SettingsDialog {
     $lblUpd = New-Object System.Windows.Forms.Label
     $lblUpd.Text = 'Update URL'
     $lblUpd.AutoSize = $true
-    $lblUpd.Location = New-Object System.Drawing.Point(14, 348)
+    $lblUpd.Location = New-Object System.Drawing.Point(14, 376)
     $form.Controls.Add($lblUpd)
     $boxUpd = New-Object System.Windows.Forms.TextBox
     $boxUpd.Name = 'txtUpdateUrl'
-    $boxUpd.Location = New-Object System.Drawing.Point(150, 344)
+    $boxUpd.Location = New-Object System.Drawing.Point(150, 372)
     $boxUpd.Size = New-Object System.Drawing.Size(242, 24)
     $boxUpd.Text = [string]$script:UpdateUrl
     $form.Controls.Add($boxUpd)
@@ -1166,19 +1241,19 @@ function Show-SettingsDialog {
     $hintUpd.Text = 'version.json or .ps1 link (https)'
     $hintUpd.AutoSize = $true
     $hintUpd.ForeColor = [System.Drawing.Color]::DimGray
-    $hintUpd.Location = New-Object System.Drawing.Point(150, 370)
+    $hintUpd.Location = New-Object System.Drawing.Point(150, 398)
     $form.Controls.Add($hintUpd)
 
     $btnUpd = New-Object System.Windows.Forms.Button
     $btnUpd.Text = 'Check for Updates'
-    $btnUpd.Location = New-Object System.Drawing.Point(14, 392)
+    $btnUpd.Location = New-Object System.Drawing.Point(14, 420)
     $btnUpd.Size = New-Object System.Drawing.Size(130, 28)
     $form.Controls.Add($btnUpd)
     $lblVer = New-Object System.Windows.Forms.Label
     $lblVer.Text = 'v' + $script:AppVersion
     $lblVer.AutoSize = $true
     $lblVer.ForeColor = [System.Drawing.Color]::DimGray
-    $lblVer.Location = New-Object System.Drawing.Point(150, 399)
+    $lblVer.Location = New-Object System.Drawing.Point(150, 427)
     $form.Controls.Add($lblVer)
     $btnUpd.Add_Click({
         $f = $this.FindForm()
@@ -1188,19 +1263,19 @@ function Show-SettingsDialog {
         Invoke-UpdateCheck $f
     })
 
-    $err.Location = New-Object System.Drawing.Point(14, 428)
+    $err.Location = New-Object System.Drawing.Point(14, 456)
     $form.Controls.Add($err)
 
     $ok = New-Object System.Windows.Forms.Button
     $ok.Text = 'Save'
-    $ok.Location = New-Object System.Drawing.Point(246, 454)
+    $ok.Location = New-Object System.Drawing.Point(246, 482)
     $ok.Size = New-Object System.Drawing.Size(75, 28)
     $form.Controls.Add($ok)
 
     $cancel = New-Object System.Windows.Forms.Button
     $cancel.Text = 'Cancel'
     $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $cancel.Location = New-Object System.Drawing.Point(331, 454)
+    $cancel.Location = New-Object System.Drawing.Point(331, 482)
     $cancel.Size = New-Object System.Drawing.Size(75, 28)
     $form.Controls.Add($cancel)
 
@@ -1240,6 +1315,7 @@ function Show-SettingsDialog {
     $inUpd = $form.Controls['txtUpdateUrl'].Text.Trim()
     $inFade = [bool]$form.Controls['chkFaded'].Checked
     $inInv = [bool]$form.Controls['chkInverseText'].Checked
+    $inMkt = [bool]$form.Controls['chkMarketHours'].Checked
     $inIcon = ConvertTo-IconStyle ([string]$form.Controls['cmbIconStyle'].SelectedItem)
     $inMinColor = Get-Hex $form.Controls['swMin'].BackColor
     $inMaxColor = Get-Hex $form.Controls['swMax'].BackColor
@@ -1274,6 +1350,8 @@ function Show-SettingsDialog {
             $script:UpdateUrl = $inUpd
             $script:FadedOverlay = $inFade
             $script:InverseTextColor = $inInv
+            $script:MarketHoursOnly = $inMkt
+            if (-not $inMkt) { $script:MarketPaused = $false }
             $script:IconStyle = $inIcon
             if ($oldTicker -ne $tk) { $script:LastPrice = $null; $script:PrevPollPrice = $null }
             Save-State
@@ -1290,6 +1368,7 @@ function Show-SettingsDialog {
 }
 
 function Invoke-Poll([string]$reason) {
+    $script:MarketPaused = $false
     try {
         $q = Get-Quote
     } catch {
@@ -1376,6 +1455,7 @@ try {
         if ($s.PSObject.Properties.Name -contains 'FadedOverlay' -and $null -ne $s.FadedOverlay) { $script:FadedOverlay = [bool]$s.FadedOverlay } else { $script:FadedOverlay = $false }
         if ($s.PSObject.Properties.Name -contains 'IconStyle' -and $s.IconStyle) { $script:IconStyle = ConvertTo-IconStyle ([string]$s.IconStyle) } else { $script:IconStyle = 'Cacti' }
         if ($s.PSObject.Properties.Name -contains 'InverseTextColor' -and $null -ne $s.InverseTextColor) { $script:InverseTextColor = [bool]$s.InverseTextColor } else { $script:InverseTextColor = $false }
+        if ($s.PSObject.Properties.Name -contains 'MarketHoursOnly' -and $null -ne $s.MarketHoursOnly) { $script:MarketHoursOnly = [bool]$s.MarketHoursOnly } else { $script:MarketHoursOnly = $true }
     }
 } catch {}
 
@@ -1421,7 +1501,7 @@ $menuExit.Add_Click({
 
 $script:Timer = New-Object System.Windows.Forms.Timer
 $script:Timer.Interval = $script:IntervalMs
-$script:Timer.Add_Tick({ Invoke-Poll '5-min poll' })
+$script:Timer.Add_Tick({ Invoke-ScheduledPoll })
 
 $script:Notify.Visible = $true
 if ($script:Enabled) { Invoke-Poll 'launch' } else { Invoke-Poll 'launch (off)' }
